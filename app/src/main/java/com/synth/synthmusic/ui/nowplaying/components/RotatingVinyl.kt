@@ -76,7 +76,7 @@ fun RotatingVinyl(
         MaterialTheme.colorScheme.tertiary
     )
     val gradientColors = remember(resolvedCoverColors) {
-        resolvedCoverColors.ifEmpty { fallbackColors }
+        resolvedCoverColors.ifEmpty { fallbackColors }.map(::neonTint)
     }
 
     val rotation = remember { Animatable(0f) }
@@ -109,7 +109,7 @@ fun RotatingVinyl(
                 val artworkRadius = bodyRadius - artworkPaddingPx
                 val innerRimPx = VinylInnerRimWidth.toPx()
 
-                // Soft outer glow ring derived from the cover palette.
+                // Soft outer glow ring derived from the neon-tinted cover palette.
                 // It sits just outside the main border so the edge fades instead
                 // of ending abruptly.
                 drawCircle(
@@ -172,7 +172,8 @@ fun RotatingVinyl(
                 )
 
                 // Inner rim between the artwork and the black vinyl. It uses the
-                // cover colors so the cover appears to bleed gently onto the disc.
+                // neon-tinted cover colors so the cover appears to bleed gently onto
+                // the disc even when the artwork itself is dark.
                 drawCircle(
                     brush = Brush.sweepGradient(
                         colors = gradientColors

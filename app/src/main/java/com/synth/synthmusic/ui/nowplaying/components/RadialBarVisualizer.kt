@@ -51,23 +51,21 @@ internal const val DefaultSegmentsPerBar = 10
 // Fixed bar thickness, density-independent.
 private val BarWidth = 2.dp
 private const val FirstSegmentBrightness = 1.0f
-private const val OuterSegmentMaxAlpha = 0.4f
-private const val SaturationBoost = 1.5f
-// Minimum HSV brightness for the bar accent: palette colors from dark covers
-// would otherwise melt into the dark blurred-artwork background.
-private const val BrightnessFloor = 0.75f
-
+private const val OuterSegmentMaxAlpha = 0.75f
 // Glow constants.
-private const val GlowSizeMultiplier = 6.5f
+private const val GlowSizeMultiplier = 5f
 private const val GlowAlpha = 0.3f
 private const val GlowAlphaThreshold = 0.05f
 private const val GlowBitmapScale = 0.5f
-private const val GlowBlurRadiusPx = 6f
+private const val GlowBlurRadiusPx = 4.5f
 
 // Motion analysis constants. All frame-based factors are tuned for the
-// Visualizer's maximum capture rate (~20 Hz).
-private const val AttackFactor = 0.6f
-private const val ReleaseFactor = 0.18f
+// Visualizer's maximum capture rate (~20 Hz). Retention per frame is the
+// complement of the factor (e.g. attack 0.92 keeps 8% of the previous height).
+// Each tuning step stretched the smoothing time constants by 25%
+// (retention^1.25) for a calmer reaction.
+private const val AttackFactor = 0.92f
+private const val ReleaseFactor = 0.75f
 private const val MinBarHeight = 0.0f
 private const val MaxBarHeight = 2.0f
 
@@ -88,7 +86,15 @@ private const val SpectrumGamma = 1.2f
 // High-frequency bands carry far less energy than bass. Applied AFTER the AGC
 // normalisation so the tilt lifts the top end for display without inflating
 // the AGC peak reference (a pre-normalisation tilt would crush the bass).
-private const val HighTiltStrength = 1.0f
+// Strength is the extra gain at the very top of the band grid; lossy sources
+// low-pass hard, so the treble needs several times more sensitivity than the
+// bass to keep the last bars moving on every track.
+private const val HighTiltStrength = 3.0f
+// Shape of the treble tilt, applied as t^exponent over the normalized band
+// position t in [0, 1]. A value below 1 makes sensitivity climb earlier (from
+// ~mid-treble, a few kHz up) instead of only within the top fraction of the
+// grid, where the previously linear tilt left bars nearly static.
+private const val HighTiltExponent = 0.6f
 
 // The Visualizer FFT extends to Nyquist (typically 24 kHz), but lossy sources
 // low-pass well below that and musical energy above ~15 kHz is negligible;
@@ -366,12 +372,16 @@ private class AudioMotionAnalyzer(private val barCount: Int) {
             recentPeak = max(recentPeak * peakDecay, frameMax).coerceAtLeast(MinPeak)
             for (s in 0 until bandCount) {
                 val normalized = (bandValues[s] / recentPeak).coerceIn(0f, 1f)
-                val tilted = normalized * (1f + HighTiltStrength * (s.toFloat() / bandCount))
+                // Frequency-adaptive sensitivity: gain grows along the log band
+                // axis as t^HighTiltExponent, so high bands get progressively
+                // more amplification than low ones.
+                val t = s.toFloat() / (bandCount - 1).coerceAtLeast(1)
+                val tilted = normalized * (1f + HighTiltStrength * t.pow(HighTiltExponent))
                 bandValues[s] = tilted.coerceAtMost(1f)
             }
 
             // Pass 3: circular Gaussian smoothing along the band axis
-            // (kernel [1 4 6 4 1] / 16, indices wrap around). On the ring the
+            // (kernel [1 2 6 2 1] / 12, indices wrap around). On the ring the
             // highest band sits next to the lowest one at both seams; blending
             // circular neighbours turns that hard bass-to-treble cut into a
             // gradual ramp where the seam bars share each other's motion. In
@@ -383,7 +393,7 @@ private class AudioMotionAnalyzer(private val barCount: Int) {
                 val p1 = bandValues[(s + 1) % bandCount]
                 val p2 = bandValues[(s + 2) % bandCount]
                 bandScratch[s] =
-                    (m2 + 4f * m1 + 6f * bandValues[s] + 4f * p1 + p2) / 16f
+                    (m2 + 2f * m1 + 6f * bandValues[s] + 2f * p1 + p2) / 12f
             }
             System.arraycopy(bandScratch, 0, bandValues, 0, bandCount)
 
@@ -488,9 +498,10 @@ private class AudioMotionAnalyzer(private val barCount: Int) {
  * 2. Bright energy ring whose bars scale with per-bar magnitude.
  * 3. Animated stacked-segment ring.
  *
- * All rings are tinted by mixing white with the saturated accent color. The
- * inner and outer rings use a heavier accent mix ([RingTintMix]), while the
- * middle bright ring uses a lighter accent mix ([BrightTintMix]).
+ * All rings are tinted by mixing white with the neon accent color derived from
+ * the cover. The inner and outer rings use a heavier accent mix
+ * ([RingTintMix]), while the middle bright ring uses a lighter accent mix
+ * ([BrightTintMix]).
  *
  * @param barHeights Per-bar magnitude values in the range [0, 1].
  * @param barColors Optional palette used to tint the bars. Only the first color
@@ -511,7 +522,7 @@ internal fun RadialBarVisualizerCanvas(
     val themePrimary = MaterialTheme.colorScheme.primary
     val barCount = barHeights.size
 
-    val accentColor = saturateColor(barColors.firstOrNull() ?: themePrimary, SaturationBoost)
+    val accentColor = neonTint(barColors.firstOrNull() ?: themePrimary)
     val brightTint = lerpColor(Color.White, accentColor, BrightTintMix)
     val ringTint = lerpColor(Color.White, accentColor, RingTintMix)
 
@@ -854,23 +865,6 @@ private fun drawRadialSegmentOnCanvas(
     canvas.withRotation(angleDeg, center.x, center.y) {
         drawRoundRect(rect, glowCornerRadius, glowCornerRadius, paint)
     }
-}
-
-/**
- * Increases the saturation of a color while preserving its hue, and lifts its
- * brightness to at least [BrightnessFloor] so bars from dark covers stay
- * visible against the dark background.
- *
- * @param color Source color.
- * @param factor Multiplier applied to the saturation channel.
- * @return A more saturated, brighter version of the input color.
- */
-private fun saturateColor(color: Color, factor: Float): Color {
-    val hsv = FloatArray(3)
-    android.graphics.Color.colorToHSV(color.toArgb(), hsv)
-    hsv[1] = (hsv[1] * factor).coerceIn(0f, 1f)
-    hsv[2] = hsv[2].coerceAtLeast(BrightnessFloor)
-    return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
 /**
