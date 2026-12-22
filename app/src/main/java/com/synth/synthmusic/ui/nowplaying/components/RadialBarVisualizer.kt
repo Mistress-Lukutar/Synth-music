@@ -50,10 +50,15 @@ private const val LN2 = 0.6931472f
 internal const val DefaultSegmentsPerBar = 10
 // Fixed bar thickness, density-independent.
 private val BarWidth = 2.dp
-private const val FirstSegmentBrightness = 1.0f
-private const val OuterSegmentMaxAlpha = 0.75f
+// Fraction of the outer ring thickness kept as a stub at zero energy so the
+// bar ring stays visible between beats.
+private const val EnergyBarStubRatio = 0.06f
 // Glow constants.
-private const val GlowSizeMultiplier = 5f
+// Additive halo expansion in glow-bitmap pixels: the glow shape is the bar
+// inflated by this many pixels on every side (morphological dilation), so its
+// aspect ratio never distorts — unlike the old multiplicative scaling which
+// stretched the halo along long energy bars.
+private const val GlowExpandPx = 8f
 private const val GlowAlpha = 0.3f
 private const val GlowAlphaThreshold = 0.05f
 private const val GlowBitmapScale = 0.5f
@@ -61,11 +66,10 @@ private const val GlowBlurRadiusPx = 4.5f
 
 // Motion analysis constants. All frame-based factors are tuned for the
 // Visualizer's maximum capture rate (~20 Hz). Retention per frame is the
-// complement of the factor (e.g. attack 0.92 keeps 8% of the previous height).
-// Each tuning step stretched the smoothing time constants by 25%
-// (retention^1.25) for a calmer reaction.
-private const val AttackFactor = 0.92f
-private const val ReleaseFactor = 0.75f
+// complement of the factor. From 0.92/0.75 the reaction speed was halved
+// (factors x 0.5) for a calmer, slower-moving ring.
+private const val AttackFactor = 0.46f
+private const val ReleaseFactor = 0.375f
 private const val MinBarHeight = 0.0f
 private const val MaxBarHeight = 2.0f
 
@@ -496,7 +500,7 @@ private class AudioMotionAnalyzer(private val barCount: Int) {
  * Draws three concentric rings around the center:
  * 1. Static ring with a transparency gradient.
  * 2. Bright energy ring whose bars scale with per-bar magnitude.
- * 3. Animated stacked-segment ring.
+ * 3. Energy-bar ring whose single-segment bars grow with per-bar magnitude.
  *
  * All rings are tinted by mixing white with the neon accent color derived from
  * the cover. The inner and outer rings use a heavier accent mix
@@ -555,16 +559,13 @@ internal fun RadialBarVisualizerCanvas(
             color = ringTint
         )
 
-        drawAnimatedRing(
+        drawEnergyBarRing(
             barHeights = barHeights,
             targetCanvas = glowCanvas,
             scale = glowScale,
             center = center,
             innerRadius = part2Outer,
             outerRadius = part3Outer,
-            segmentsPerBar = segmentsPerBar,
-            segmentHeightPx = segmentHeightPx,
-            segmentGapPx = segmentGapPx,
             color = ringTint
         )
 
@@ -590,14 +591,11 @@ internal fun RadialBarVisualizerCanvas(
             color = ringTint
         )
 
-        drawAnimatedRing(
+        drawEnergyBarRing(
             barHeights = barHeights,
             center = center,
             innerRadius = part2Outer,
             outerRadius = part3Outer,
-            segmentsPerBar = segmentsPerBar,
-            segmentHeightPx = segmentHeightPx,
-            segmentGapPx = segmentGapPx,
             color = ringTint
         )
 
@@ -709,66 +707,46 @@ private fun DrawScope.drawBrightEnergyRing(
 }
 
 /**
- * Draws the outer animated ring.
+ * Draws the outer energy-bar ring.
  *
- * The inner segment of every column is always bright. Additional segments light
- * up outward when the corresponding frequency magnitude crosses their threshold.
- * Segments are distributed evenly so the ring fully spans from [innerRadius]
- * to [outerRadius].
+ * Each bar is a single radial segment growing outward from [innerRadius]; its
+ * length is proportional to the bar magnitude. A small stub keeps the ring
+ * structure visible at zero energy so it does not disappear between beats.
  */
-private fun DrawScope.drawAnimatedRing(
+private fun DrawScope.drawEnergyBarRing(
     barHeights: List<Float>,
     targetCanvas: Canvas? = null,
     scale: Float = 1f,
     center: Offset,
     innerRadius: Float,
     outerRadius: Float,
-    segmentsPerBar: Int,
-    segmentHeightPx: Float,
-    segmentGapPx: Float,
     color: Color
 ) {
     val barCount = barHeights.size
     val ringThickness = outerRadius - innerRadius
-    val segmentDepth = segmentHeightPx + segmentGapPx
-    val effectiveSegments = min(
-        segmentsPerBar,
-        (ringThickness / segmentDepth).toInt().coerceAtLeast(1)
-    )
+    val stubLength = ringThickness * EnergyBarStubRatio
+    val growLength = ringThickness - stubLength
     val barWidth = BarWidth.toPx()
     val cornerRadius = (barWidth / 2f).coerceAtLeast(1f)
-    val availableLength = (ringThickness - segmentHeightPx).coerceAtLeast(0f)
-    val spacing = if (effectiveSegments > 1) availableLength / (effectiveSegments - 1) else 0f
 
     for (i in 0 until barCount) {
-        val magnitude = barHeights.getOrElse(i) { MinBarHeight }
+        val magnitude = barHeights.getOrElse(i) { MinBarHeight }.coerceIn(0f, 1f)
         val angle = (i.toFloat() / barCount) * 2f * PI.toFloat() - (PI / 2f).toFloat()
         val angleDeg = Math.toDegrees(angle.toDouble()).toFloat()
 
-        for (segment in 0 until effectiveSegments) {
-            val alpha = when (segment) {
-                0 -> (FirstSegmentBrightness + magnitude * 0.05f).coerceIn(0f, 1f)
-                else -> {
-                    val threshold = segment.toFloat() / effectiveSegments
-                    if (magnitude <= threshold) continue
-                    OuterSegmentMaxAlpha
-                }
-            }
-
-            val radius = innerRadius + segmentHeightPx / 2f + segment * spacing
-            drawRadialSegment(
-                targetCanvas = targetCanvas,
-                scale = scale,
-                center = center,
-                radius = radius,
-                angleDeg = angleDeg,
-                width = barWidth,
-                height = segmentHeightPx,
-                cornerRadius = cornerRadius,
-                color = color,
-                alpha = alpha
-            )
-        }
+        val length = stubLength + growLength * magnitude
+        drawRadialSegment(
+            targetCanvas = targetCanvas,
+            scale = scale,
+            center = center,
+            radius = innerRadius + length / 2f,
+            angleDeg = angleDeg,
+            width = barWidth,
+            height = length,
+            cornerRadius = cornerRadius,
+            color = color,
+            alpha = 1f
+        )
     }
 }
 
@@ -844,9 +822,11 @@ private fun drawRadialSegmentOnCanvas(
 ) {
     if (alpha <= GlowAlphaThreshold) return
 
-    val glowWidth = width * GlowSizeMultiplier
-    val glowHeight = height * GlowSizeMultiplier
-    val glowCornerRadius = cornerRadius * GlowSizeMultiplier
+    // Dilate the segment by GlowExpandPx on each side instead of scaling it:
+    // the halo stays the same shape as the bar regardless of its length.
+    val glowWidth = width + GlowExpandPx * 2f
+    val glowHeight = height + GlowExpandPx * 2f
+    val glowCornerRadius = cornerRadius + GlowExpandPx
     val topLeft = Offset(center.x - glowWidth / 2f, center.y - radius - glowHeight / 2f)
 
     val paint = Paint().apply {

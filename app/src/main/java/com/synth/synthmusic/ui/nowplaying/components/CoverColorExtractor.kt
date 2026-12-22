@@ -61,31 +61,66 @@ suspend fun extractCoverColors(context: Context, artworkUri: String?): List<Colo
             .ifEmpty { emptyList() }
     }
 
-// Saturation of the neon accent: high enough to read as a vivid hue against
-// the dark background, low enough to keep the glow feeling light.
-private const val NeonSaturation = 0.85f
-
-// Brightness of the neon accent: full brightness so the result reads as a
-// near-white base tinted by the cover hue, like a neon tube.
-private const val NeonBrightness = 1.0f
+/**
+ * White neon: the snap target for low-saturation (neutral) cover colors.
+ * First entry of [NeonPalette].
+ */
+private val WhiteNeon = Color(0xFFFFFFFF)
 
 /**
- * Remaps a source color onto a near-white neon base while preserving its hue.
+ * Fixed palette of bright neon colors inspired by real neon signage.
+ *
+ * The visualizer accent is the dominant cover color snapped to the nearest
+ * entry by hue (circular distance), so every track renders in one of these
+ * known-pleasant neon tones instead of an arbitrary remapped HSV value.
+ * White is handled separately: any near-neutral source snaps to it.
+ */
+val NeonPalette: List<Color> = listOf(
+    WhiteNeon,
+    Color(0xFF39FF14), // Neon green
+    Color(0xFF00FFF7), // Neon cyan
+    Color(0xFF2979FF), // Neon blue
+    Color(0xFFBC13FE), // Neon purple
+    Color(0xFFFF6EC7), // Neon pink
+    Color(0xFFFF073A), // Neon red
+    Color(0xFFFF6B00), // Neon orange
+    Color(0xFFFFF000)  // Neon yellow
+)
+
+// Sources less saturated than this are treated as neutral and snap to white.
+private const val NeonNeutralSaturation = 0.15f
+
+/**
+ * Snaps a source color to the nearest fixed neon color by hue.
  *
  * Cover colors are often dark or muddy; using them directly makes visualizer
- * bars and disc borders blend into the dark background. This helper keeps only
- * the hue and forces a bright, highly saturated value, producing a glowing
- * neon-style accent that echoes the artwork regardless of its brightness.
+ * bars and disc borders blend into the dark background. The accent is still
+ * derived from the cover, but its hue selects the closest entry of
+ * [NeonPalette] instead of being remapped directly, which keeps the result
+ * within a curated set of bright neon tones.
  *
- * @param color Source color whose hue should be reused.
- * @return A bright neon variant of the input color.
+ * @param color Source color whose hue drives the palette selection.
+ * @return The nearest neon color from the palette.
  */
 fun neonTint(color: Color): Color {
     val hsv = FloatArray(3)
     android.graphics.Color.colorToHSV(color.toArgb(), hsv)
-    hsv[1] = NeonSaturation
-    hsv[2] = NeonBrightness
-    return Color(android.graphics.Color.HSVToColor(hsv))
+    if (hsv[1] < NeonNeutralSaturation) return WhiteNeon
+
+    val sourceHue = hsv[0]
+    var best = NeonPalette[1]
+    var bestDistance = Float.MAX_VALUE
+    for (candidate in NeonPalette.drop(1)) {
+        val candidateHsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(candidate.toArgb(), candidateHsv)
+        val diff = kotlin.math.abs(candidateHsv[0] - sourceHue)
+        val distance = minOf(diff, 360f - diff)
+        if (distance < bestDistance) {
+            bestDistance = distance
+            best = candidate
+        }
+    }
+    return best
 }
 
 /**
