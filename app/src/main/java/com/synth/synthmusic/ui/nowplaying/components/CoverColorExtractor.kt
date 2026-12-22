@@ -84,7 +84,7 @@ val NeonPalette: List<Color> = listOf(
     Color(0xFFFF6EC7), // Neon pink
     Color(0xFFFF073A), // Neon red
     Color(0xFFFF6B00), // Neon orange
-    Color(0xFFFFF000)  // Neon yellow
+    Color(0xFFFFDD00)  // Neon yellow, shifted toward orange
 )
 
 // Sources less saturated than this are treated as neutral and snap to white.
